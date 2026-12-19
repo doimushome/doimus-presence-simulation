@@ -1,0 +1,25 @@
+{
+  "name": "doimus-presence-simulation",
+  "version": "0.1.0",
+  "description": "Local presence-simulation processor for Doimus — replays recorded light and switch patterns while you are away",
+  "license": "MIT",
+  "main": "index.js",
+  "doimus": {
+    "type": "native",
+    "permissions": [
+      "devices:read",
+      "devices:write",
+      "devices:virtual"
+    ],
+    "test_action": "testConfig"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/doimushome/doimus-presence-simulation.git"
+  },
+  "bugs": "https://github.com/doimushome/doimus-presence-simulation/issues",
+  "homepage": "https://github.com/doimushome/doimus-presence-simulation#readme"
+}

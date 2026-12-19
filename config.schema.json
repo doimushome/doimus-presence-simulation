@@ -1,0 +1,71 @@
+{
+  "schema": {
+    "type": "object",
+    "properties": {
+      "device_ids": {
+        "type": "array",
+        "title": "Devices to record",
+        "items": { "type": "string", "title": "Device ID" },
+        "description": "Choose the lights and switches to learn and replay. Tap Scan to pick them, or leave empty to use rooms instead.",
+        "discover": {
+          "action": "discover",
+          "params": { "kind": "device" },
+          "labelKey": "label",
+          "valueKey": "value",
+          "hint": "Tap Scan to add your lights and switches"
+        }
+      },
+      "rooms": {
+        "type": "array",
+        "title": "Rooms to record",
+        "items": { "type": "string", "title": "Room" },
+        "description": "Used when no devices are listed. Room names must match the app."
+      },
+      "history_days": {
+        "type": "integer",
+        "title": "Days of history to keep",
+        "default": 5,
+        "minimum": 2,
+        "maximum": 30,
+        "description": "How many days of activity are stored on the hub. At least two are needed: today to record, and one earlier day to replay."
+      },
+      "replay_interval_seconds": {
+        "type": "integer",
+        "title": "Replay interval (seconds)",
+        "default": 300,
+        "minimum": 10,
+        "maximum": 86400,
+        "description": "How often the replay checks for the next recorded change."
+      },
+      "random_offset_seconds": {
+        "type": "integer",
+        "title": "Random offset (seconds)",
+        "default": 300,
+        "minimum": 0,
+        "maximum": 86400,
+        "description": "Shifts the whole replay earlier or later by up to this much, chosen at random."
+      },
+      "restore_on_stop": {
+        "type": "boolean",
+        "title": "Restore state when stopped",
+        "default": false,
+        "description": "Put devices back the way they were when replay starts."
+      },
+      "pause_when_people_home": {
+        "type": "boolean",
+        "title": "Pause when someone is home",
+        "default": true,
+        "description": "Stop replaying as soon as the hub reports someone at home, so the simulation never fights real occupants."
+      },
+      "override_minutes": {
+        "type": "integer",
+        "title": "Pause after manual change (minutes)",
+        "default": 30,
+        "minimum": 0,
+        "maximum": 1440,
+        "advanced": true,
+        "description": "Leave a device alone after someone changes it by hand."
+      }
+    }
+  }
+}

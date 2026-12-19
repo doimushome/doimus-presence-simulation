@@ -1,0 +1,13 @@
+doimus-presence-simulation
+Copyright (c) 2024-2026 Matteo Crippa
+
+This plugin is inspired by the HACS integration "Presence Simulation" by
+slashback100, available at https://github.com/slashback100/presence_simulation
+and distributed under the MIT License.
+
+It is a clean-room reimplementation for the Doimus plugin runtime. No source
+code, configuration, assets or other material were copied from that project;
+only the general idea of replaying recorded light and switch activity was used.
+The upstream project remains licensed under MIT and is credited here.
+
+This plugin itself is licensed under the MIT License; see LICENSE.md.
