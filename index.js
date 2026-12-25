@@ -194,7 +194,7 @@ function recordable(entry) {
 function observe(s, entry, patch) {
   if (!entry || !recordable(entry) || !patch) return;
   for (const key of KEYS) {
-    if (!Object.prototype.hasOwnProperty.call(patch, key)) continue;
+    if (!Object.hasOwn(patch, key)) continue;
     const value = patch[key];
     if (typeof value !== "boolean" && typeof value !== "number") continue;
     record(s, entry, key, value);
@@ -205,7 +205,7 @@ function detectOverride(s, entry, patch) {
   if (!s.replaying || !entry || !patch) return;
   const now = s.now().getTime();
   for (const key of KEYS) {
-    if (!Object.prototype.hasOwnProperty.call(patch, key)) continue;
+    if (!Object.hasOwn(patch, key)) continue;
     const issued = entry.lastIssued[key];
     if (issued === undefined || patch[key] === issued) continue;
     entry.pausedUntil = now + s.cfg.overrideMinutes * 60000;
@@ -300,7 +300,7 @@ function stopReplay(s) {
       const entry = s.mirror.get(id);
       if (!entry) continue;
       for (const key of KEYS) {
-        if (!Object.prototype.hasOwnProperty.call(values, key) ||
+        if (!Object.hasOwn(values, key) ||
             !entry.capabilities.includes(key) ||
             entry.values[key] === values[key]) continue;
         s.api.setDeviceValue(id, key, values[key]);
@@ -387,7 +387,7 @@ function start(config, api) {
     api, cfg,
     fs: fsOverride || nodeFs,
     historyFile: historyFileOverride || defaultHistoryFile(),
-    mirror: new Map(), observed: new Map(), history: { entries: [] },
+    mirror: new Map(), observed: new Map(),
     replaying: false, session: null, subtitle: "", timer: null,
     disposers: [], stopped: false,
     now: () => new Date(),
