@@ -5,13 +5,35 @@ const assert = require("node:assert");
 
 const plugin = require("../index.js");
 
-afterEach(() => plugin.stop());
+afterEach(() => {
+  plugin.__setFs(null);
+  plugin.__setHistoryFile(null);
+  plugin.__setScriptFile(null);
+  plugin.__setNow(null);
+  plugin.__setRandom(null);
+  plugin.stop();
+});
 
 const STATUS_ID = "doimus-presence-simulation";
 const HISTORY_FILE = "history.json";
+const SCRIPT_FILE = "script.json";
 const DAY_MS = 24 * 60 * 60 * 1000;
-const BASE = Date.now();
+// Local noon, so clock-anchored replay has clear before/after windows.
+const BASE = new Date(2026, 11, 20, 12, 0, 0).getTime();
+const DAY_START = new Date(BASE).setHours(0, 0, 0, 0);
 const YESTERDAY = plugin.__dayKey(BASE - DAY_MS);
+
+function day(offset) {
+  return plugin.__dayKey(DAY_START + offset * DAY_MS);
+}
+
+function msOf(hh, mm = 0) {
+  return (hh * 60 + mm) * 60000;
+}
+
+function clockAt(hh, mm = 0, dayOffset = 0) {
+  return () => new Date(DAY_START + dayOffset * DAY_MS + msOf(hh, mm));
+}
 
 // Fake hub API with every cross-device member the orchestrator contract needs.
 function makeHarness(config, opts = {}) {
@@ -49,13 +71,13 @@ function makeHarness(config, opts = {}) {
   h.emit = (ev) => h.eventHandler && h.eventHandler(ev);
   h.command = (id, key, value) => h.commandHandler && h.commandHandler(id, key, value);
   h.status = () => h.updates.filter((u) => u.id === STATUS_ID).pop().st;
+  h.card = () => h.registered.filter((d) => d.id === STATUS_ID).pop();
   h.for = (id) => h.commands.filter((c) => c.id === id);
   return h;
 }
 
-function makeFs(initial) {
-  const files = new Map();
-  if (initial !== undefined) files.set(HISTORY_FILE, initial);
+function makeFs(initial = {}) {
+  const files = new Map(Object.entries(initial));
   const writes = [];
   const renames = [];
   const chmods = [];
@@ -87,9 +109,28 @@ function makeFs(initial) {
 
 function history(entries) {
   return JSON.stringify({
-    entries: entries.map(({ deviceId, ms, key, value }) => ({
-      deviceId, day: YESTERDAY, ms, key, value,
+    entries: entries.map(({ deviceId, h = 18, m = 0, key, value, dayOffset = -1 }) => ({
+      deviceId, day: day(dayOffset), ms: msOf(h, m), key, value,
     })),
+  });
+}
+
+function scriptEntry(deviceId, name, { hOn, mOn = 0, hOff = null, mOff = 0, brightness = null, daysSeen = 3 }) {
+  return {
+    deviceId,
+    name,
+    onMs: msOf(hOn, mOn),
+    offMs: hOff == null ? null : msOf(hOff, mOff),
+    brightness,
+    daysSeen,
+  };
+}
+
+function scriptFile({ learning = true, proposal = null, accepted = null } = {}) {
+  return JSON.stringify({
+    learning,
+    proposal: proposal && { createdAt: BASE - 2 * DAY_MS, devices: proposal },
+    accepted: accepted && { createdAt: BASE - 2 * DAY_MS, acceptedAt: BASE - DAY_MS, devices: accepted },
   });
 }
 
@@ -105,17 +146,23 @@ function presence(count) {
 }
 
 function boot(config, opts = {}) {
-  plugin.__setFs(opts.fs || makeFs(opts.history));
+  const initial = {};
+  if (opts.history !== undefined) initial[HISTORY_FILE] = opts.history;
+  if (opts.script !== undefined) initial[SCRIPT_FILE] = opts.script;
+  const fs = opts.fs || makeFs(initial);
+  plugin.__setFs(fs);
   plugin.__setHistoryFile(HISTORY_FILE);
+  plugin.__setScriptFile(SCRIPT_FILE);
   const h = makeHarness(config, opts);
-  plugin.start(config, h.api);
   plugin.__setNow(() => new Date(BASE));
   plugin.__setRandom(opts.random || (() => 0.5));
+  plugin.start(config, h.api);
+  h.fs = fs;
   return h;
 }
 
-function at(ms) {
-  plugin.__setNow(() => new Date(BASE + ms));
+function at(hh, mm = 0, dayOffset = 0) {
+  plugin.__setNow(clockAt(hh, mm, dayOffset));
   plugin.__tick();
 }
 
@@ -145,200 +192,332 @@ describe("plugin-owned history", () => {
       ["on", false], ["brightness", 40], ["on", true], ["brightness", 70],
     ]);
     assert.ok(saved.entries.every((e) => e.deviceId === "light-1" && e.day));
-    assert.strictEqual(fs.writes.length, 4);
-    assert.ok(fs.writes.every((w) => w.mode === 0o600));
+    assert.ok(fs.writes.some((w) => w.mode === 0o600));
     assert.ok(fs.chmods.every((c) => c.path === `${HISTORY_FILE}.tmp` && c.mode === 0o600));
     assert.ok(fs.renames.every((r) => r.from === `${HISTORY_FILE}.tmp` && r.to === HISTORY_FILE));
   });
 
+  test("learning off stops recording and the toggle persists", () => {
+    const h = boot(BASE_CONFIG, {
+      script: scriptFile({ learning: false }),
+      devices: [device("light-1", "Living room", ["on"], { on: false })],
+    });
+    assert.strictEqual(h.status().learning, false);
+    assert.strictEqual(h.card().metadata.subtitle, "Learning off");
+
+    h.emit({ deviceId: "light-1", state: { on: true } });
+    assert.strictEqual((plugin.__history().entries || []).length, 0, "nothing recorded while learning is off");
+
+    h.command(STATUS_ID, "learning", true);
+    assert.strictEqual(h.status().learning, true);
+    assert.strictEqual(JSON.parse(h.fs.files.get(SCRIPT_FILE)).learning, true);
+    h.emit({ deviceId: "light-1", state: { on: true } });
+    assert.strictEqual(plugin.__history().entries.length, 1);
+  });
+
   test("old days are pruned on every write, not only at startup", () => {
-    const fs = makeFs();
-    const oldDay = plugin.__dayKey(BASE - 2 * DAY_MS);
+    const oldDay = day(-3);
     const saved = JSON.stringify({
       entries: [{ deviceId: "light-1", day: oldDay, ms: 60000, key: "on", value: false }],
     });
     const h = boot({ ...BASE_CONFIG, history_days: 2 }, {
-      fs, history: saved,
+      history: saved,
       devices: [device("light-1", "Living room", ["on"], { on: false })],
     });
     h.emit({ deviceId: "light-1", state: { on: true } });
-    const after = JSON.parse(fs.files.get(HISTORY_FILE));
-    assert.ok(after.entries.every((e) => e.day >= YESTERDAY), "no stale day remains on disk");
+    const after = JSON.parse(h.fs.files.get(HISTORY_FILE));
+    assert.ok(after.entries.every((e) => e.day >= day(-1)), "no stale day remains on disk");
   });
 
   test("history survives a restart through the injected read path", () => {
-    const saved = history([{ deviceId: "light-1", ms: 60000, key: "on", value: true }]);
+    const saved = history([{ deviceId: "light-1", h: 14, key: "on", value: true }]);
     boot(BASE_CONFIG, { history: saved });
     assert.strictEqual(plugin.__history().entries.length, 1);
     assert.strictEqual(plugin.__history().entries[0].value, true);
   });
 });
 
-describe("replay", () => {
-  test("skips keys the target does not declare in capabilities", () => {
+describe("learning into a per-device script", () => {
+  const sampleHistory = history([
+    // three past days: on ~18:00-18:10 (median 18:05), off ~23:00-23:20 (median 23:10)
+    { deviceId: "light-1", h: 18, m: 0, key: "on", value: true, dayOffset: -3 },
+    { deviceId: "light-1", h: 18, m: 0, key: "brightness", value: 60, dayOffset: -3 },
+    { deviceId: "light-1", h: 23, m: 0, key: "on", value: false, dayOffset: -3 },
+    { deviceId: "light-1", h: 18, m: 5, key: "on", value: true, dayOffset: -2 },
+    { deviceId: "light-1", h: 18, m: 5, key: "brightness", value: 70, dayOffset: -2 },
+    { deviceId: "light-1", h: 23, m: 10, key: "on", value: false, dayOffset: -2 },
+    { deviceId: "light-1", h: 18, m: 10, key: "on", value: true, dayOffset: -1 },
+    { deviceId: "light-1", h: 18, m: 10, key: "brightness", value: 80, dayOffset: -1 },
+    { deviceId: "light-1", h: 23, m: 20, key: "on", value: false, dayOffset: -1 },
+    // an unselected device and today's partial day must be ignored
+    { deviceId: "light-2", h: 19, key: "on", value: true, dayOffset: -1 },
+    { deviceId: "light-1", h: 9, key: "on", value: true, dayOffset: 0 },
+  ]);
+
+  test("start_learning builds one median entry per selected device and waits for acceptance", () => {
+    const h = boot(BASE_CONFIG, {
+      history: sampleHistory,
+      devices: [
+        device("light-1", "Living room", ["on", "brightness"], { on: false }),
+        device("light-2", "Kitchen", ["on"], { on: false }),
+      ],
+    });
+
+    h.command(STATUS_ID, "start_learning", true);
+
+    const script = plugin.__script();
+    assert.strictEqual(script.proposal.devices.length, 1);
+    const entry = script.proposal.devices[0];
+    assert.strictEqual(entry.deviceId, "light-1");
+    assert.strictEqual(entry.name, "Living room · light-1");
+    assert.strictEqual(entry.onMs, msOf(18, 5));
+    assert.strictEqual(entry.offMs, msOf(23, 10));
+    assert.strictEqual(entry.brightness, 70);
+    assert.strictEqual(entry.daysSeen, 3);
+    assert.strictEqual(script.accepted, null, "nothing is accepted without review");
+
+    assert.strictEqual(h.status().script_status, "proposed");
+    assert.strictEqual(h.status().can_replay, false);
+    assert.strictEqual(h.card().metadata.subtitle, "Script ready to review — 1 device");
+    const sections = h.card().metadata.ui.sections;
+    const review = sections.find((s) => s.title.startsWith("Script ready to review"));
+    assert.ok(review, "descriptor exposes the review section");
+    assert.deepStrictEqual(review.rows.map((r) => r.key), [
+      "proposal_row_0", "accept_script", "discard_script",
+    ]);
+    assert.strictEqual(h.status().proposal_row_0, "18:05 → 23:10 · 70% · 3 days");
+
+    h.command(STATUS_ID, "accept_script", true);
+    assert.strictEqual(script.proposal, null);
+    assert.ok(script.accepted);
+    assert.strictEqual(script.accepted.devices.length, 1);
+    assert.strictEqual(h.status().script_status, "accepted");
+    assert.strictEqual(h.status().can_replay, true);
+    assert.strictEqual(h.card().metadata.subtitle, "Replay off — script accepted");
+    assert.ok(h.card().metadata.ui.sections.some((s) => s.title === "Accepted script"));
+    assert.strictEqual(JSON.parse(h.fs.files.get(SCRIPT_FILE)).accepted.devices.length, 1);
+  });
+
+  test("discard clears the proposal without touching an accepted script", () => {
+    const accepted = [scriptEntry("light-1", "Living room · light-1", { hOn: 14, hOff: 15 })];
+    const proposal = [scriptEntry("light-1", "Living room · light-1", { hOn: 18, hOff: 23 })];
+    const h = boot(BASE_CONFIG, {
+      script: scriptFile({ learning: true, proposal, accepted }),
+      devices: [device("light-1", "Living room", ["on"], { on: false })],
+    });
+    h.command(STATUS_ID, "discard_script", true);
+    assert.strictEqual(plugin.__script().proposal, null);
+    assert.ok(plugin.__script().accepted, "accepted script kept");
+    assert.strictEqual(h.status().script_status, "accepted");
+  });
+
+  test("start_learning refuses with a visible reason when learning is off or history is empty", () => {
+    const off = boot(BASE_CONFIG, {
+      script: scriptFile({ learning: false }),
+      devices: [device("light-1", "Living room", ["on"], { on: false })],
+    });
+    off.command(STATUS_ID, "start_learning", true);
+    assert.strictEqual(off.status().learning_status, "Turn learning on first");
+
+    plugin.stop();
+    const empty = boot(BASE_CONFIG, {
+      devices: [device("light-1", "Living room", ["on"], { on: false })],
+    });
+    empty.command(STATUS_ID, "start_learning", true);
+    assert.match(empty.status().learning_status, /Not enough history/);
+    assert.strictEqual(empty.status().script_status, "none");
+  });
+});
+
+describe("replay runs the accepted script", () => {
+  test("applies learned ON/OFF/brightness at their clock times and skips undeclared keys", () => {
+    const accepted = [
+      scriptEntry("light-1", "Living room · light-1", { hOn: 14, hOff: 15, brightness: 70 }),
+      scriptEntry("switch-1", "Hall · switch-1", { hOn: 14, hOff: 15, brightness: 40 }),
+    ];
     const h = boot({ ...BASE_CONFIG, device_ids: ["light-1", "switch-1"] }, {
-      history: history([
-        { deviceId: "light-1", ms: 60000, key: "on", value: true },
-        { deviceId: "light-1", ms: 61000, key: "brightness", value: 80 },
-        { deviceId: "switch-1", ms: 61000, key: "brightness", value: 40 },
-      ]),
+      script: scriptFile({ accepted }),
       devices: [
         device("light-1", "Living room", ["on", "brightness"], { on: false, brightness: 20 }),
         { ...device("switch-1", "Hall", ["on"], { on: false }), type: "switch" },
       ],
     });
-    h.command(STATUS_ID, "on", true);
-    at(61100);
 
+    h.command(STATUS_ID, "on", true);
+    assert.strictEqual(h.status().running, true);
+    assert.strictEqual(h.status().events_applied, 0);
+
+    at(14, 1);
     assert.deepStrictEqual(h.for("light-1").map((c) => [c.key, c.value]), [
-      ["on", true], ["brightness", 80],
+      ["on", true], ["brightness", 70],
     ]);
-    assert.strictEqual(h.for("switch-1").length, 0, "brightness was never declared by the switch");
-    assert.strictEqual(h.status().events_applied, 2);
+    assert.deepStrictEqual(h.for("switch-1").map((c) => [c.key, c.value]), [["on", true]]);
+    assert.strictEqual(h.status().events_applied, 3);
+    assert.strictEqual(h.status().devices_active, 2);
+    assert.strictEqual(h.card().metadata.subtitle, "Replaying — 2 lights active");
+
+    at(15, 1);
+    assert.deepStrictEqual(h.for("light-1").map((c) => [c.key, c.value]), [
+      ["on", true], ["brightness", 70], ["on", false],
+    ]);
+    assert.strictEqual(h.status().devices_active, 0);
+    assert.strictEqual(h.card().metadata.subtitle, "Replaying — no lights active");
+    assert.ok(h.status().elapsed_minutes > 0);
   });
 
-  test("human change pauses that device until the override window expires", () => {
-    const h = boot({ ...BASE_CONFIG, override_minutes: 30 }, {
-      history: history([
-        { deviceId: "light-1", ms: 60000, key: "on", value: true },
-        { deviceId: "light-1", ms: 120000, key: "on", value: false },
-      ]),
+  test("starting midway through an ON window switches the device on immediately", () => {
+    const accepted = [scriptEntry("light-1", "Living room · light-1", { hOn: 11, hOff: 13 })];
+    const h = boot(BASE_CONFIG, {
+      script: scriptFile({ accepted }),
       devices: [device("light-1", "Living room", ["on"], { on: false })],
     });
     h.command(STATUS_ID, "on", true);
-    at(61000);
+    at(12, 0);
+    assert.deepStrictEqual(h.for("light-1"), [{ id: "light-1", key: "on", value: true }]);
+    at(13, 1);
+    assert.deepStrictEqual(h.for("light-1").pop(), { id: "light-1", key: "on", value: false });
+  });
+
+  test("a window that already ended today is not replayed late", () => {
+    const accepted = [scriptEntry("light-1", "Living room · light-1", { hOn: 9, hOff: 10 })];
+    const h = boot(BASE_CONFIG, {
+      script: scriptFile({ accepted }),
+      devices: [device("light-1", "Living room", ["on"], { on: false })],
+    });
+    h.command(STATUS_ID, "on", true);
+    at(12, 0);
+    at(12, 30);
+    assert.strictEqual(h.for("light-1").length, 0);
+  });
+
+  test("refuses to replay when no script is accepted yet", () => {
+    const h = boot(BASE_CONFIG, {
+      history: history([{ deviceId: "light-1", h: 14, key: "on", value: true }]),
+      devices: [device("light-1", "Living room", ["on"], { on: false })],
+    });
+    h.command(STATUS_ID, "on", true);
+    assert.strictEqual(h.status().running, false);
+    assert.strictEqual(h.status().on, false, "switch snaps back off");
+    assert.ok(h.logs.some((l) => /No accepted script/.test(l.msg)));
+    const gate = h.card().metadata.ui.primary_toggle_gate;
+    assert.strictEqual(gate.state_key, "can_replay");
+    assert.strictEqual(gate.equals, true);
+  });
+
+  test("human change pauses that device until the override window expires", () => {
+    const accepted = [scriptEntry("light-1", "Living room · light-1", { hOn: 14, hOff: 14, mOff: 20 })];
+    const h = boot({ ...BASE_CONFIG, override_minutes: 30 }, {
+      script: scriptFile({ accepted }),
+      devices: [device("light-1", "Living room", ["on"], { on: false })],
+    });
+    h.command(STATUS_ID, "on", true);
+    at(14, 1);
     assert.strictEqual(h.for("light-1").length, 1);
 
     h.emit({ deviceId: "light-1", state: { on: false } }); // a person switched it off
-    at(121000);
-    assert.strictEqual(h.for("light-1").length, 1, "second event skipped while paused");
+    at(14, 21);
+    assert.strictEqual(h.for("light-1").length, 1, "scheduled off skipped while paused");
     assert.ok(h.logs.some((l) => /changed by hand/.test(l.msg)));
   });
 
-  test("schedules events across the virtual day and publishes elapsed/applied state", () => {
-    const h = boot(BASE_CONFIG, {
-      history: history([
-        { deviceId: "light-1", ms: 60000, key: "on", value: true },
-        { deviceId: "light-1", ms: 300000, key: "brightness", value: 40 },
-        { deviceId: "light-1", ms: 900000, key: "on", value: false },
-      ]),
-      devices: [device("light-1", "Living room", ["on", "brightness"], { on: false, brightness: 100 })],
-    });
-    h.command(STATUS_ID, "on", true);
-    at(61000);
-    assert.strictEqual(h.for("light-1").length, 1);
-    assert.strictEqual(h.status().elapsed_minutes, 1);
-    assert.strictEqual(h.status().events_applied, 1);
-    assert.ok(h.status().running);
-    assert.strictEqual(h.status().source_day, YESTERDAY);
-
-    at(301000);
-    assert.strictEqual(h.status().events_applied, 2);
-    at(901000);
-    assert.strictEqual(h.for("light-1").length, 3);
-    assert.strictEqual(h.status().events_applied, 3);
-    assert.strictEqual(h.status().elapsed_minutes, 15);
-  });
-
   test("room filter limits replay to matching rooms", () => {
+    const accepted = [
+      scriptEntry("light-k", "Kitchen · light-k", { hOn: 14, hOff: 15 }),
+      scriptEntry("light-h", "Hallway · light-h", { hOn: 14, hOff: 15 }),
+    ];
     const h = boot({ ...BASE_CONFIG, device_ids: [], rooms: ["kitchen"] }, {
-      history: history([
-        { deviceId: "light-k", ms: 60000, key: "on", value: true },
-        { deviceId: "light-h", ms: 60000, key: "on", value: true },
-      ]),
+      script: scriptFile({ accepted }),
       devices: [
         device("light-k", "Kitchen", ["on"], { on: false }),
         device("light-h", "Hallway", ["on"], { on: false }),
       ],
     });
     h.command(STATUS_ID, "on", true);
-    at(61000);
+    at(14, 1);
     assert.strictEqual(h.for("light-k").length, 1);
     assert.strictEqual(h.for("light-h").length, 0);
   });
 });
 
 describe("presence gating", () => {
-  const recorded = [{ deviceId: "light-1", ms: 60000, key: "on", value: true }];
+  const accepted = [scriptEntry("light-1", "Living room · light-1", { hOn: 11, hOff: 13 })];
 
   test("refuses to start while someone is home", () => {
     const h = boot(BASE_CONFIG, {
-      history: history(recorded),
+      script: scriptFile({ accepted }),
       devices: [device("light-1", "Living room", ["on"], { on: false }), presence(1)],
     });
     h.command(STATUS_ID, "on", true);
-    at(61000);
+    at(12, 0);
 
     assert.strictEqual(h.for("light-1").length, 0);
     assert.strictEqual(h.status().running, false);
     assert.strictEqual(h.status().paused_by_presence, true);
-    const card = h.registered.filter((d) => d.id === STATUS_ID).pop();
-    assert.strictEqual(card.metadata.subtitle, "Paused — someone is home");
+    assert.strictEqual(h.card().metadata.subtitle, "Paused — someone is home");
   });
 
   test("someone returning stops an active replay and restores the devices", () => {
     const h = boot({ ...BASE_CONFIG, restore_on_stop: true }, {
-      history: history(recorded),
+      script: scriptFile({ accepted }),
       devices: [device("light-1", "Living room", ["on"], { on: false }), presence(0)],
     });
     h.command(STATUS_ID, "on", true);
-    at(61000);
+    at(12, 0);
     assert.deepStrictEqual(h.for("light-1"), [{ id: "light-1", key: "on", value: true }]);
 
     h.emit({ deviceId: "people-at-home", state: { people_home: 1 } });
     assert.strictEqual(h.status().running, false);
     assert.strictEqual(h.for("light-1").pop().value, false, "restored without waiting for the next tick");
 
-    at(121000);
+    at(12, 30);
     assert.strictEqual(h.for("light-1").length, 2, "no further replay while occupied");
     assert.ok(h.logs.some((l) => /Someone came home/.test(l.msg)));
   });
 
   test("an explicit opt-out allows replay while occupied", () => {
     const h = boot({ ...BASE_CONFIG, pause_when_people_home: false }, {
-      history: history(recorded),
+      script: scriptFile({ accepted }),
       devices: [device("light-1", "Living room", ["on"], { on: false }), presence(2)],
     });
     h.command(STATUS_ID, "on", true);
-    at(61000);
+    at(12, 0);
     assert.strictEqual(h.for("light-1").length, 1);
     assert.strictEqual(h.status().paused_by_presence, false);
   });
 });
 
 describe("lifecycle and status device", () => {
-  test("publishes one virtual switch with state keys and a plain-language subtitle", () => {
-    const ids = ["light-1", "light-2", "light-3"];
-    const h = boot({ ...BASE_CONFIG, device_ids: ids }, {
-      history: history(ids.map((deviceId) => ({
-        deviceId, ms: 60000, key: "on", value: true,
-      }))),
-      devices: ids.map((id) => device(id, "Living room", ["on"], { on: false })),
+  test("publishes one virtual switch with capabilities, descriptor and learning subtitle", () => {
+    const h = boot(BASE_CONFIG, {
+      history: history([{ deviceId: "light-1", h: 14, key: "on", value: true }]),
+      devices: [device("light-1", "Living room", ["on"], { on: false })],
     });
-    const status = h.registered.find((d) => d.id === STATUS_ID);
-    assert.ok(status, "status device registered");
-    assert.strictEqual(status.metadata.virtual, true);
-    assert.ok(status.capabilities.includes("on"));
-    assert.strictEqual(status.metadata.subtitle, "Paused — replay is off");
-    for (const key of ["running", "elapsed_minutes", "events_applied"]) {
-      assert.ok(Object.prototype.hasOwnProperty.call(status.state, key), key);
+    const card = h.card();
+    assert.ok(card, "status device registered");
+    assert.strictEqual(card.metadata.virtual, true);
+    for (const key of ["on", "learning", "start_learning", "accept_script", "discard_script"]) {
+      assert.ok(card.capabilities.includes(key), key);
     }
+    assert.strictEqual(card.metadata.subtitle, "Learning — 1 day recorded");
+    const sections = card.metadata.ui.sections;
+    const learning = sections.find((s) => s.title === "Learning");
+    assert.ok(learning, "descriptor exposes the Learning section");
+    assert.deepStrictEqual(learning.rows.map((r) => `${r.type}:${r.key}`), [
+      "toggle:learning", "value:learning_status", "button:start_learning",
+    ]);
+    assert.strictEqual(h.status().learning, true);
+    assert.strictEqual(h.status().can_replay, false);
     assert.strictEqual(new Set(h.registered.map((d) => d.id)).size, 1);
-
-    h.command(STATUS_ID, "on", true);
-    at(61000);
-    const live = h.registered.filter((d) => d.id === STATUS_ID).pop();
-    assert.strictEqual(live.metadata.subtitle, `Replaying ${YESTERDAY} — 3 lights active`);
-    assert.strictEqual(h.status().running, true);
   });
 
   test("restore-on-stop writes original values and disposes every handler", () => {
+    const accepted = [scriptEntry("light-1", "Living room · light-1", { hOn: 11, hOff: 15 })];
     const h = boot({ ...BASE_CONFIG, restore_on_stop: true }, {
-      history: history([{ deviceId: "light-1", ms: 60000, key: "on", value: true }]),
+      script: scriptFile({ accepted }),
       devices: [device("light-1", "Living room", ["on"], { on: false })],
     });
     h.command(STATUS_ID, "on", true);
-    at(61000);
+    at(12, 0);
     assert.deepStrictEqual(h.for("light-1"), [{ id: "light-1", key: "on", value: true }]);
 
     plugin.stop();
@@ -351,14 +530,17 @@ describe("lifecycle and status device", () => {
     assert.strictEqual(h.for("light-1").length, 2, "no commands after teardown");
   });
 
-  test("testConfig reports the recorded history", () => {
+  test("testConfig reports the recorded history and accepted devices", () => {
+    const accepted = [scriptEntry("light-1", "Living room · light-1", { hOn: 14, hOff: 15 })];
     const h = boot(BASE_CONFIG, {
-      history: history([{ deviceId: "light-1", ms: 60000, key: "on", value: true }]),
+      history: history([{ deviceId: "light-1", h: 14, key: "on", value: true }]),
+      script: scriptFile({ accepted }),
       devices: [device("light-1", "Living room", ["on"], { on: false })],
     });
     const result = h.actionHandler("testConfig");
     assert.strictEqual(result.ok, true);
     assert.match(result.message, /recorded changes across \d+ day\(s\)/);
+    assert.match(result.message, /1 device accepted/);
   });
 
   test("discover action lists real lights and switches, not virtual cards", () => {

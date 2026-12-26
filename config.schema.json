@@ -27,7 +27,7 @@
         "default": 5,
         "minimum": 2,
         "maximum": 30,
-        "description": "How many days of activity are stored on the hub. At least two are needed: today to record, and one earlier day to replay."
+        "description": "How many days of activity are kept on the hub to learn from."
       },
       "replay_interval_seconds": {
         "type": "integer",
@@ -43,7 +43,7 @@
         "default": 300,
         "minimum": 0,
         "maximum": 86400,
-        "description": "Shifts the whole replay earlier or later by up to this much, chosen at random."
+        "description": "Shifts the whole learned schedule earlier or later by up to this much, chosen at random."
       },
       "restore_on_stop": {
         "type": "boolean",
