@@ -57,6 +57,12 @@
         "default": true,
         "description": "Stop replaying as soon as the hub reports someone at home, so the simulation never fights real occupants."
       },
+      "notify": {
+        "type": "boolean",
+        "title": "Send notifications",
+        "default": true,
+        "description": "Send a push notification when replay starts and stops."
+      },
       "override_minutes": {
         "type": "integer",
         "title": "Pause after manual change (minutes)",

@@ -33,6 +33,12 @@ function log(level, message) {
   }
 }
 
+function notify(s, body) {
+  if (!s || !s.cfg.notify) return;
+  if (typeof s.api.notify !== "function") return;
+  s.api.notify("Presence Simulation", body, { deviceId: STATUS_ID });
+}
+
 function list(value) {
   return (Array.isArray(value) ? value : []).map((v) => String(v).trim()).filter(Boolean);
 }
@@ -55,6 +61,7 @@ function readConfig(raw) {
     overrideMinutes: int(cfg.override_minutes, 30, 0, 1440),
     restoreOnStop: cfg.restore_on_stop === true || cfg.restore_on_stop === "true",
     pauseWhenPeopleHome: !(cfg.pause_when_people_home === false || cfg.pause_when_people_home === "false"),
+    notify: !(cfg.notify === false || cfg.notify === "false"),
   };
 }
 
@@ -265,6 +272,7 @@ function startReplay(s) {
     next: 0, applied: 0, originals,
   };
   log("info", `Replaying ${day} (offset ${Math.round(offsetMs / 1000)}s, ${events.length} recorded changes)`);
+  notify(s, `Replay started for ${day}`);
   return true;
 }
 
@@ -362,6 +370,7 @@ function evaluate(s) {
   if (occupied && s.replaying) {
     log("info", "Someone came home — stopping replay");
     stopReplay(s);
+    notify(s, "Replay stopped — someone came home");
   }
   if (!occupied) applyDue(s);
   publish(s);
@@ -407,7 +416,9 @@ function start(config, api) {
     if (value === true) {
       startReplay(current);
     } else if (value === false) {
+      const wasReplaying = current.replaying;
       stopReplay(current);
+      if (wasReplaying) notify(current, "Replay stopped");
     } else {
       return;
     }
