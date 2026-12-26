@@ -97,14 +97,9 @@ function formatClock(ms) {
   return `${hh}:${mm}`;
 }
 
-function defaultHistoryFile() {
+function defaultStateFile(name) {
   const dir = process.env.DOIMUS_DATA || nodePath.join(os.homedir(), ".doimus");
-  return nodePath.join(dir, "presence-simulation-history.json");
-}
-
-function defaultScriptFile() {
-  const dir = process.env.DOIMUS_DATA || nodePath.join(os.homedir(), ".doimus");
-  return nodePath.join(dir, "presence-simulation-script.json");
+  return nodePath.join(dir, name);
 }
 
 // ── Plugin-owned history (fs, no storage API) ────────────────────────────────
@@ -138,7 +133,6 @@ function loadHistory(s) {
 // __setFs() so unit tests use a fake instead of the hub's data directory.
 function persist(s) {
   try {
-    s.fs.mkdirSync(nodePath.dirname(s.historyFile), { recursive: true });
     // Prune on every write, not only at startup: a long-running hub must not
     // keep older days on disk until the next restart.
     const cutoff = dayKey(s.now().getTime() - (s.cfg.historyDays - 1) * DAY_MS);
@@ -490,19 +484,14 @@ function buildScriptEvents(s, dayStart, nowMs) {
     if (!entry || !isSelected(s, entry)) continue;
     const onAt = dayStart + clampMsOfDay(d.onMs + offset);
     const offAt = d.offMs != null ? dayStart + clampMsOfDay(d.offMs + offset) : null;
-    if (offAt != null && offAt <= onAt) continue;
-    const push = (key, value, at) => {
-      if (at < nowMs) return;
-      events.push({ deviceId: d.deviceId, key, value, at });
-    };
-    if (onAt >= nowMs) {
-      push("on", true, onAt);
-      if (d.brightness != null) push("brightness", d.brightness, onAt);
-      if (offAt != null) push("on", false, offAt);
-    } else if (offAt == null || offAt > nowMs) {
-      push("on", true, nowMs);
-      if (d.brightness != null) push("brightness", d.brightness, nowMs);
-      if (offAt != null && offAt >= nowMs) push("on", false, offAt);
+    const startAt = Math.max(onAt, nowMs);
+    if (offAt != null && offAt <= startAt) continue;
+    events.push({ deviceId: d.deviceId, key: "on", value: true, at: startAt });
+    if (d.brightness != null) {
+      events.push({ deviceId: d.deviceId, key: "brightness", value: d.brightness, at: startAt });
+    }
+    if (offAt != null) {
+      events.push({ deviceId: d.deviceId, key: "on", value: false, at: offAt });
     }
   }
   const order = { on: 0, brightness: 1 };
@@ -750,7 +739,6 @@ function publish(s) {
   const cardsKey = JSON.stringify({ subtitle, ui });
   if (cardsKey !== s.cardsKey) {
     s.cardsKey = cardsKey;
-    s.subtitle = subtitle;
     s.api.registerDevice({
       id: STATUS_ID,
       name: "Presence Simulation",
@@ -792,10 +780,10 @@ function start(config, api) {
   state = {
     api, cfg,
     fs: fsOverride || nodeFs,
-    historyFile: historyFileOverride || defaultHistoryFile(),
-    scriptFile: scriptFileOverride || defaultScriptFile(),
+    historyFile: historyFileOverride || defaultStateFile("presence-simulation-history.json"),
+    scriptFile: scriptFileOverride || defaultStateFile("presence-simulation-script.json"),
     mirror: new Map(), observed: new Map(),
-    replaying: false, session: null, subtitle: "", cardsKey: "", timer: null,
+    replaying: false, session: null, cardsKey: "", timer: null,
     notice: "", script: null,
     disposers: [], stopped: false,
     now: nowOverride || (() => new Date()),
