@@ -263,7 +263,8 @@ describe("learning into a per-device script", () => {
       ],
     });
 
-    h.command(STATUS_ID, "start_learning", true);
+    const result = h.actionHandler("start_learning");
+    assert.strictEqual(result.ok, true);
 
     const script = plugin.__script();
     assert.strictEqual(script.proposal.devices.length, 1);
@@ -285,9 +286,15 @@ describe("learning into a per-device script", () => {
     assert.deepStrictEqual(review.rows.map((r) => r.key), [
       "proposal_row_0", "accept_script", "discard_script",
     ]);
+    const accept = review.rows.find((r) => r.key === "accept_script");
+    assert.strictEqual(accept.invoke, "action");
+    assert.strictEqual(accept.primary, true);
+    assert.strictEqual(h.card().metadata.ui.primary_toggle_gate.hint, "Accept the script to enable replay");
     assert.strictEqual(h.status().proposal_row_0, "18:05 → 23:10 · 70% · 3 days");
+    assert.ok(!("start_learning" in h.status()), "momentary keys never enter device state");
 
-    h.command(STATUS_ID, "accept_script", true);
+    const accepted = h.actionHandler("accept_script");
+    assert.strictEqual(accepted.ok, true);
     assert.strictEqual(script.proposal, null);
     assert.ok(script.accepted);
     assert.strictEqual(script.accepted.devices.length, 1);
@@ -305,7 +312,7 @@ describe("learning into a per-device script", () => {
       script: scriptFile({ learning: true, proposal, accepted }),
       devices: [device("light-1", "Living room", ["on"], { on: false })],
     });
-    h.command(STATUS_ID, "discard_script", true);
+    h.actionHandler("discard_script");
     assert.strictEqual(plugin.__script().proposal, null);
     assert.ok(plugin.__script().accepted, "accepted script kept");
     assert.strictEqual(h.status().script_status, "accepted");
@@ -316,16 +323,26 @@ describe("learning into a per-device script", () => {
       script: scriptFile({ learning: false }),
       devices: [device("light-1", "Living room", ["on"], { on: false })],
     });
-    off.command(STATUS_ID, "start_learning", true);
+    const offResult = off.actionHandler("start_learning");
+    assert.strictEqual(offResult.ok, false);
+    assert.strictEqual(offResult.message, "Turn learning on first");
     assert.strictEqual(off.status().learning_status, "Turn learning on first");
+    assert.ok(
+      !off.card().metadata.ui.sections.some((s) =>
+        s.rows.some((r) => r.key === "start_learning")),
+      "Start is hidden while learning is off",
+    );
 
     plugin.stop();
     const empty = boot(BASE_CONFIG, {
       devices: [device("light-1", "Living room", ["on"], { on: false })],
     });
-    empty.command(STATUS_ID, "start_learning", true);
+    const emptyResult = empty.actionHandler("start_learning");
+    assert.strictEqual(emptyResult.ok, false);
     assert.match(empty.status().learning_status, /Not enough history/);
     assert.strictEqual(empty.status().script_status, "none");
+    assert.strictEqual(empty.card().metadata.ui.primary_toggle_gate.hint,
+      "Start learning and accept a script to enable replay");
   });
 });
 
@@ -402,6 +419,7 @@ describe("replay runs the accepted script", () => {
     const gate = h.card().metadata.ui.primary_toggle_gate;
     assert.strictEqual(gate.state_key, "can_replay");
     assert.strictEqual(gate.equals, true);
+    assert.strictEqual(gate.hint, "Start learning and accept a script to enable replay");
   });
 
   test("human change pauses that device until the override window expires", () => {
@@ -495,9 +513,7 @@ describe("lifecycle and status device", () => {
     const card = h.card();
     assert.ok(card, "status device registered");
     assert.strictEqual(card.metadata.virtual, true);
-    for (const key of ["on", "learning", "start_learning", "accept_script", "discard_script"]) {
-      assert.ok(card.capabilities.includes(key), key);
-    }
+    assert.deepStrictEqual(card.capabilities, ["on", "learning"]);
     assert.strictEqual(card.metadata.subtitle, "Learning — 1 day recorded");
     const sections = card.metadata.ui.sections;
     const learning = sections.find((s) => s.title === "Learning");
@@ -505,7 +521,11 @@ describe("lifecycle and status device", () => {
     assert.deepStrictEqual(learning.rows.map((r) => `${r.type}:${r.key}`), [
       "toggle:learning", "value:learning_status", "button:start_learning",
     ]);
+    assert.strictEqual(learning.rows[1].label, "Progress");
+    assert.strictEqual(learning.rows[2].invoke, "action");
+    assert.strictEqual(learning.rows[2].primary, true);
     assert.strictEqual(h.status().learning, true);
+    assert.strictEqual(h.status().learning_status, "1 day recorded · 1 device");
     assert.strictEqual(h.status().can_replay, false);
     assert.strictEqual(new Set(h.registered.map((d) => d.id)).size, 1);
   });

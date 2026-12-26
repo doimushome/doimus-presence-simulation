@@ -20,7 +20,7 @@ const STATUS_ID = "doimus-presence-simulation";
 const PRESENCE_ID = "people-at-home";
 const PRESENCE_KEY = "people_home";
 const KEYS = ["on", "brightness"];
-const CAPABILITIES = ["on", "learning", "start_learning", "accept_script", "discard_script"];
+const CAPABILITIES = ["on", "learning"];
 const DAY_MS = 24 * 60 * 60 * 1000;
 const MAX_ENTRIES = 20000;
 
@@ -637,22 +637,41 @@ function learningStatusText(s) {
   if (!s.script.learning) return "Off — turn on to learn your routine";
   const selected = selectedEntries(s).length;
   if (!s.cfg.devices.length && !s.cfg.rooms.length) {
-    return "Select devices or rooms to learn";
+    return "Choose devices or rooms to learn";
   }
   const days = countPastDays(s);
   const noun = selected === 1 ? "device" : "devices";
-  if (!days) return `Learning — no completed day yet · ${selected} ${noun}`;
-  return `Learning — ${days} day${days === 1 ? "" : "s"} recorded · ${selected} ${noun}`;
+  if (!days) return `No completed day yet · ${selected} ${noun}`;
+  return `${days} day${days === 1 ? "" : "s"} recorded · ${selected} ${noun}`;
+}
+
+function replayGateHint(s) {
+  if (s.script.proposal && s.script.proposal.devices.length) {
+    return "Accept the script to enable replay";
+  }
+  if (!s.cfg.devices.length && !s.cfg.rooms.length) {
+    return "Choose devices to learn in Configure first";
+  }
+  if (!s.script.learning) {
+    return "Turn learning on, then start learning";
+  }
+  return "Start learning and accept a script to enable replay";
 }
 
 function descriptorFor(s) {
   const sections = [];
+  const hasSelection = s.cfg.devices.length > 0 || s.cfg.rooms.length > 0;
   const learnRows = [
     { type: "toggle", key: "learning", label: "Learn my routine" },
-    { type: "value", key: "learning_status", label: "Learning" },
+    { type: "value", key: "learning_status", label: "Progress" },
   ];
-  if (s.cfg.devices.length || s.cfg.rooms.length) {
-    learnRows.push({ type: "button", key: "start_learning", label: "Start learning" });
+  // Hide Start while learning is off or nothing is selected — the Progress
+  // row already says why, so there is no dead action to tap.
+  if (s.script.learning && hasSelection) {
+    learnRows.push({
+      type: "button", key: "start_learning", label: "Start learning",
+      primary: true, invoke: "action",
+    });
   }
   sections.push({ title: "Learning", rows: learnRows });
 
@@ -662,8 +681,14 @@ function descriptorFor(s) {
     const rows = proposal.devices.map((d, i) => ({
       type: "value", key: `proposal_row_${i}`, label: d.name,
     }));
-    rows.push({ type: "button", key: "accept_script", label: "Accept script" });
-    rows.push({ type: "button", key: "discard_script", label: "Discard" });
+    rows.push({
+      type: "button", key: "accept_script", label: "Accept script",
+      primary: true, invoke: "action",
+    });
+    rows.push({
+      type: "button", key: "discard_script", label: "Discard",
+      invoke: "action",
+    });
     sections.push({
       title: `Script ready to review — ${n} device${n === 1 ? "" : "s"}`,
       rows,
@@ -682,7 +707,7 @@ function descriptorFor(s) {
     primary_toggle_gate: {
       state_key: "can_replay",
       equals: true,
-      hint: "Accept a script to enable replay",
+      hint: replayGateHint(s),
     },
     sections,
   };
@@ -703,8 +728,9 @@ function subtitleFor(s) {
   }
   if (s.script.accepted) return "Replay off — script accepted";
   if (!s.script.learning) return "Learning off";
+  if (!s.cfg.devices.length && !s.cfg.rooms.length) return "Select devices or rooms to learn";
   const days = countPastDays(s);
-  if (!days) return "Learning — keep your lights in use";
+  if (!days) return "Learning — no completed day yet";
   return `Learning — ${days} day${days === 1 ? "" : "s"} recorded`;
 }
 
@@ -727,9 +753,6 @@ function publish(s) {
     script_status: scriptStatus,
     script_devices: (s.script.proposal || s.script.accepted)?.devices.length || 0,
     can_replay: Boolean(s.script.accepted && s.script.accepted.devices.length),
-    start_learning: false,
-    accept_script: false,
-    discard_script: false,
     ...scriptPatch(s),
   };
   s.api.updateDeviceState(STATUS_ID, patch);
@@ -822,21 +845,6 @@ function start(config, api) {
         log("info", value ? "Learning on" : "Learning off");
         break;
       }
-      case "start_learning": {
-        if (value === false) return;
-        startLearning(current);
-        break;
-      }
-      case "accept_script": {
-        if (value === false) return;
-        acceptProposal(current);
-        break;
-      }
-      case "discard_script": {
-        if (value === false) return;
-        discardProposal(current);
-        break;
-      }
       default:
         return;
     }
@@ -891,33 +899,23 @@ function start(config, api) {
           : "No history yet — leave the selected devices in use to record a day to learn from.",
       };
     }
-    if (action === "learn" || action === "startLearning") {
+    if (action === "start_learning") {
       current.notice = "";
       const ok = startLearning(current);
       evaluate(current);
       return { ok, message: ok ? "Script ready to review." : current.notice };
     }
-    if (action === "accept") {
+    if (action === "accept_script") {
       current.notice = "";
       const ok = acceptProposal(current);
       evaluate(current);
       return { ok, message: ok ? "Script accepted." : current.notice };
     }
-    if (action === "discard") {
+    if (action === "discard_script") {
       current.notice = "";
       const ok = discardProposal(current);
       evaluate(current);
       return { ok, message: ok ? "Proposal discarded." : current.notice };
-    }
-    if (action === "status") {
-      return {
-        learning: current.script.learning,
-        proposal: current.script.proposal,
-        accepted: current.script.accepted,
-        replaying: current.replaying,
-        script_status: current.script.proposal ? "proposed" : current.script.accepted ? "accepted" : "none",
-        can_replay: Boolean(current.script.accepted && current.script.accepted.devices.length),
-      };
     }
     throw new Error(`unknown action: ${action}`);
   }));
