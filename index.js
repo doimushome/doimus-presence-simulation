@@ -23,6 +23,9 @@ const KEYS = ["on", "brightness"];
 const CAPABILITIES = ["on", "learning"];
 const DAY_MS = 24 * 60 * 60 * 1000;
 const MAX_ENTRIES = 20000;
+// A report that contradicts a replayed command issued this recently is a stale
+// in-flight echo, not a human change: ignore it instead of pausing replay.
+const COMMAND_GRACE_MS = 15 * 1000;
 
 let fsOverride = null;
 let historyFileOverride = null;
@@ -303,7 +306,12 @@ function detectOverride(s, entry, patch) {
   for (const key of KEYS) {
     if (!Object.hasOwn(patch, key)) continue;
     const issued = entry.lastIssued[key];
-    if (issued === undefined || patch[key] === issued) continue;
+    if (issued === undefined) continue;
+    if (patch[key] === issued.value) continue;
+    if (now >= issued.at && now - issued.at < COMMAND_GRACE_MS) {
+      entry.values[key] = issued.value;
+      continue;
+    }
     entry.pausedUntil = now + s.cfg.overrideMinutes * 60000;
     entry.lastIssued = {};
     log("info", `${entry.name || entry.id} changed by hand — pausing replay for ${s.cfg.overrideMinutes} min`);
@@ -577,7 +585,7 @@ function applyDue(s) {
     }
     if (entry.pausedUntil > now || entry.values[ev.key] === ev.value) continue;
     s.api.setDeviceValue(ev.deviceId, ev.key, ev.value);
-    entry.lastIssued[ev.key] = ev.value;
+    entry.lastIssued[ev.key] = { value: ev.value, at: now };
     entry.values[ev.key] = ev.value; // optimistic; the mirror echo confirms
     s.session.applied++;
   }

@@ -432,10 +432,27 @@ describe("replay runs the accepted script", () => {
     at(14, 1);
     assert.strictEqual(h.for("light-1").length, 1);
 
+    plugin.__setNow(clockAt(14, 2)); // past the command grace window
     h.emit({ deviceId: "light-1", state: { on: false } }); // a person switched it off
     at(14, 21);
     assert.strictEqual(h.for("light-1").length, 1, "scheduled off skipped while paused");
     assert.ok(h.logs.some((l) => /changed by hand/.test(l.msg)));
+  });
+
+  test("a stale replay echo does not pause replay", () => {
+    const accepted = [scriptEntry("light-1", "Living room · light-1", { hOn: 14, hOff: 14, mOff: 20 })];
+    const h = boot({ ...BASE_CONFIG, override_minutes: 30 }, {
+      script: scriptFile({ accepted }),
+      devices: [device("light-1", "Living room", ["on"], { on: false })],
+    });
+    h.command(STATUS_ID, "on", true);
+    at(14, 1);
+    assert.strictEqual(h.for("light-1").length, 1);
+    plugin.__setNow(clockAt(14, 1, 0)); // same tick window, inside the grace
+    h.emit({ deviceId: "light-1", state: { on: false } }); // stale echo of the previous state
+    at(14, 21);
+    assert.strictEqual(h.for("light-1").length, 2, "scheduled off still fires");
+    assert.ok(!h.logs.some((l) => /changed by hand/.test(l.msg)));
   });
 
   test("room filter limits replay to matching rooms", () => {
