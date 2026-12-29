@@ -1,6 +1,6 @@
 {
   "name": "doimus-presence-simulation",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "Local presence-simulation processor for Doimus — replays recorded light and switch patterns while you are away",
   "license": "MIT",
   "main": "index.js",
